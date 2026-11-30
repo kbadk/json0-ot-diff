@@ -1,0 +1,40 @@
+name: Regenerate lockfile (one-off)
+
+on:
+  push:
+    branches: [fix/unicode-json1-offsets]
+    paths: [.github/workflows/regenerate-lockfile.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  regenerate:
+    if: github.repository == 'curran/json0-ot-diff' && github.ref == 'refs/heads/fix/unicode-json1-offsets'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '26'
+      - name: Pin patched Yargs and regenerate lockfile
+        run: |
+          npm pkg set 'overrides.mocha.yargs=16.2.2'
+          npm install --package-lock-only --ignore-scripts
+          npm ci
+          npm ls mocha yargs
+      - name: Run all tests
+        run: |
+          npm test
+          npm run mocha
+      - name: Commit generated dependency files and remove temporary workflow
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add package.json package-lock.json
+          git rm .github/workflows/regenerate-lockfile.yml
+          git commit -m 'Fix Node 26 Mocha compatibility with patched Yargs'
+          git push origin HEAD:refs/heads/fix/unicode-json1-offsets
