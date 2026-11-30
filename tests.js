@@ -275,6 +275,32 @@ unicodeCases.forEach(function([before, after], index) {
 		{ files: [{ text: after }], untouched: "😀" }, "nested fixture " + index);
 });
 
+// Fixtures from upstream PR #34 (New test cases).
+// Preserve the original before/after strings; JSON1 uses code-point offsets,
+// not JSON0's UTF-16 offsets or a particular diff decomposition.
+var legacyUnicodeCases = [
+	["Emoji replacement","1234abcdef","1234😃bcdef"],
+	["Emoji insertion","1234abcdef","1234😃abcdef"],
+	["Emoji deletion","1234😃abcdef","1234abcdef"],
+	["Multiple emoji insertion","1234abcdef","1234😃😃abcdef"],
+	["Multiple emoji deletion","1234😃😃abcdef","1234abcdef"],
+	["Complex emoji replacement","Hello👋World","Hello🌍World"],
+	["Multi-codepoint emoji insertion","text","text👨‍💻"],
+	["Multi-codepoint emoji deletion","text👨‍💻more","textmore"],
+	["Skin tone modifier emoji insertion","wave👋","wave👋🏽"],
+	["Flag emoji replacement","Country🇺🇸flag","Country🇬🇧flag"],
+	["Mixed Unicode characters","café🍕naïve","café🌮naïve"],
+	["Emoji sequence with ZWJ","family👨‍👩‍👧‍👦end","family👨‍👩‍👧end"],
+	["Mathematical symbols","equation∑∞","equation∫∞"],
+	["CJK characters","hello世界","hello世間"],
+	["Combining diacritical marks","café","café"],
+	["Regional indicator symbols","🇺🇸🇬🇧🇫🇷","🇺🇸🇩🇪🇫🇷"]
+];
+legacyUnicodeCases.forEach(function([name, before, after]) {
+	checkUnicodePair({ one: before }, { one: after }, "PR #34: " + name);
+	checkUnicodePair(before, after, "PR #34 root: " + name);
+});
+
 // The same insertion must use different positional units for JSON0 and JSON1.
 var unitBefore = { text: "😀" };
 var unitAfter = { text: "😀!" };
