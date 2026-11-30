@@ -230,4 +230,124 @@ tests.forEach(function([input, output]) {
 	assert(equal(json1.type.apply(input, ops), output));
 });
 
+
+// JSON1 string regression tests: expected snapshots are the oracle, not
+ // diff-match-patch's UTF-16 offsets. Replay serialized ops in both directions.
+function checkUnicodePair(input, output, label) {
+	var op = jsondiff(input, output, diffMatchPatch, json1, textUnicode);
+	var inverse = jsondiff(output, input, diffMatchPatch, json1, textUnicode);
+	var replay = json1.type.apply(clone(input), JSON.parse(JSON.stringify(op)));
+	assert.deepStrictEqual(replay, output, label + ": forward");
+	assert.deepStrictEqual(
+		json1.type.apply(clone(output), JSON.parse(JSON.stringify(inverse))),
+		input, label + ": reverse"
+	);
+	assert.deepStrictEqual(
+		json1.type.apply(clone(input), json1.type.compose(op, inverse)),
+		input, label + ": composition"
+	);
+}
+
+var prefix = "const title = 'x';\n" + "😀".repeat(6) + "\nconst done = true;\n";
+var distant = "😀" + "0123456789".repeat(30) + "𐐷";
+var unicodeCases = [
+	[prefix, prefix + "console.log('added after emoji');\n"],
+	["😀abc", "😀abc!"],
+	["😀abc", "😀ac"],
+	["😀", "😃"],
+	["😀😀", "😃😀"],
+	["a😀b😃c", "a😃b😀c"],
+	["👩🏽‍💻 code", "👨🏻‍💻 code"],
+	["🇺🇳 / 🇺🇸", "🇺🇳 / 🇨🇦"],
+	["e\u0301 café", "é cafe\u0301"],
+	["中文 العربية 𐐷", "中文! العربية 𐐷"],
+	["a\r\n😀\r\nb", "a\n😃\nb"],
+	["", "😀"],
+	["😀", ""],
+	["😀 e\u0301", "😀 e\u0301"],
+	["plain text", "plain text!"],
+	[distant, "😃" + "0123456789".repeat(15) + "X" + "0123456789".repeat(15) + "𐐷!"],
+	["😀".repeat(2048) + "end", "😀".repeat(2048) + "finish"]
+];
+unicodeCases.forEach(function([before, after], index) {
+	checkUnicodePair(before, after, "root fixture " + index);
+	checkUnicodePair({ files: [{ text: before }], untouched: "😀" },
+		{ files: [{ text: after }], untouched: "😀" }, "nested fixture " + index);
+});
+
+// The same insertion must use different positional units for JSON0 and JSON1.
+var unitBefore = { text: "😀" };
+var unitAfter = { text: "😀!" };
+var json0UnitOp = jsondiff(unitBefore, unitAfter, diffMatchPatch);
+assert.deepStrictEqual(json0UnitOp, [{ p: ["text", 2], si: "!" }]);
+assert.deepStrictEqual(json0.type.apply(clone(unitBefore), json0UnitOp), unitAfter);
+var json1UnitOp = jsondiff(unitBefore, unitAfter, diffMatchPatch, json1, textUnicode);
+assert.deepStrictEqual(json1UnitOp, ["text", { es: [1, "!"] }]);
+assert.deepStrictEqual(json1.type.apply(clone(unitBefore), json1UnitOp), unitAfter);
+
+// Generated, reproducible Unicode edits, including inserts, deletes, and
+// replacements. Edit by code points so the generator never splits a pair.
+var alphabet = ["a", "b", "\n", "\r\n", "\t", "😀", "😃", "𐐷",
+	"👩🏽‍💻", "🇺🇳", "e\u0301", "é", "中文", "العربية", "\u200d", "\ufe0f"];
+var seeds = [0x12345678, 0x73ad42ef, 1779033703, 0xc0ffee];
+seeds.forEach(function(initialSeed) {
+	var seed = initialSeed >>> 0;
+	function next(limit) {
+		seed ^= seed << 13;
+		seed ^= seed >>> 17;
+		seed ^= seed << 5;
+		return (seed >>> 0) % limit;
+	}
+	function token() { return alphabet[next(alphabet.length)]; }
+	for (var sample = 0; sample < 2500; sample++) {
+		var sampleSeed = seed >>> 0;
+		var before = Array.from({ length: next(40) }, token).join("");
+		var points = Array.from(before);
+		for (var step = 0; step < 4; step++) {
+			var offset = next(points.length + 1);
+			var remove = next(4);
+			var added = next(3) ? token() : "";
+			points.splice(offset, remove, added);
+		}
+		var after = points.join("");
+		var a = { files: { a: { text: before }, b: { text: "untouched 😀" } } };
+		var b = { files: { a: { text: after }, b: { text: sample % 3 ? "untouched 😀" : token() } } };
+		var label = "seed=" + initialSeed + " sample=" + sample + " sampleSeed=" + sampleSeed;
+		try {
+			checkUnicodePair(a, b, label);
+		} catch (error) {
+			throw new Error(label + " before=" + JSON.stringify(a) +
+				" after=" + JSON.stringify(b), { cause: error });
+		}
+	}
+});
+
+// Replay a chain of serialized edits, then apply every inverse in reverse order.
+var original = { text: "😀 initial 👩🏽‍💻" };
+var expected = clone(original), actual = clone(original), inverses = [];
+for (var step = 0; step < 256; step++) {
+	var points = Array.from(expected.text);
+	points.splice((step * 17) % (points.length + 1), step % 3, alphabet[step % alphabet.length]);
+	var target = { text: points.join("") };
+	var forward = jsondiff(expected, target, diffMatchPatch, json1, textUnicode);
+	inverses.push(JSON.parse(JSON.stringify(jsondiff(target, expected, diffMatchPatch, json1, textUnicode))));
+	actual = json1.type.apply(actual, JSON.parse(JSON.stringify(forward)));
+	assert.deepStrictEqual(actual, target, "chain step " + step);
+	expected = target;
+}
+inverses.reverse().forEach(function(op) { actual = json1.type.apply(actual, op); });
+assert.deepStrictEqual(actual, original);
+
+// Concurrent insertions on either side of an astral character must converge.
+var common = { text: "a😀b" };
+var left = { text: "aL😀b" }, right = { text: "a😀Rb" };
+var a = jsondiff(common, left, diffMatchPatch, json1, textUnicode);
+var b = jsondiff(common, right, diffMatchPatch, json1, textUnicode);
+var aPrime = json1.type.transform(a, b, "left");
+var bPrime = json1.type.transform(b, a, "right");
+assert.deepStrictEqual(json1.type.apply(left, bPrime), { text: "aL😀Rb" });
+assert.deepStrictEqual(json1.type.apply(right, aPrime), { text: "aL😀Rb" });
+
+console.log("Unicode regression fixtures, 10000 generated cases, replay and convergence passed.");
+
 console.log("No errors!");

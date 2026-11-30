@@ -94,20 +94,10 @@ function patchesToOps(path, oldValue, newValue, diffMatchPatch, json1, textUnico
 		patch.diffs.forEach(function([type, value]) {
 			switch (type) {
 				case diffMatchPatch.DIFF_DELETE:
-					if (textUnicode) {
-						var unicodeOp = textUnicode.remove(offset, value);
-						ops.push(json1.editOp(path, textUnicode.type, unicodeOp));
-					} else {
-						ops.push({ sd: value, p: [...path, offset] });
-					}
+					ops.push({ sd: value, p: [...path, offset] });
 					break;
 				case diffMatchPatch.DIFF_INSERT:
-					if (textUnicode) {
-						var unicodeOp = textUnicode.insert(offset, value);
-						ops.push(json1.editOp(path, textUnicode.type, unicodeOp));
-					} else {
-						ops.push({ si: value, p: [...path, offset] });
-					}
+					ops.push({ si: value, p: [...path, offset] });
 					// falls through intentionally
 				case diffMatchPatch.DIFF_EQUAL:
 					offset += value.length;
