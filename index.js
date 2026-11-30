@@ -16,6 +16,64 @@ function replaceOp(path, isObject, input, output, json1) {
 	return [op];
 }
 
+// diff-match-patch uses UTF-16 code units, whereas text-unicode uses code points.
+function splitsSurrogatePair(value, offset) {
+	return offset > 0 && offset < value.length &&
+		value.charCodeAt(offset - 1) >= 0xD800 &&
+		value.charCodeAt(offset - 1) <= 0xDBFF &&
+		value.charCodeAt(offset) >= 0xDC00 &&
+		value.charCodeAt(offset) <= 0xDFFF;
+}
+
+// Use a single ordered diff, and coalesce fragments whose boundaries split a
+// surrogate pair in either the source or the target. This works with the
+// original diff-match-patch, without any nonstandard cleanup methods.
+function unicodeDiffs(oldValue, newValue, diffMatchPatch) {
+	var diffs = diffMatchPatchInstance.diff_main(oldValue, newValue);
+	var result = [], oldOffset = 0, newOffset = 0;
+	var removed = "", inserted = "";
+
+	diffs.forEach(function([type, value]) {
+		if (type !== diffMatchPatch.DIFF_INSERT) {
+			removed += value;
+			oldOffset += value.length;
+		}
+		if (type !== diffMatchPatch.DIFF_DELETE) {
+			inserted += value;
+			newOffset += value.length;
+		}
+		if (splitsSurrogatePair(oldValue, oldOffset) ||
+			splitsSurrogatePair(newValue, newOffset)) {
+			return;
+		}
+		if (removed === inserted) {
+			if (removed) result.push([diffMatchPatch.DIFF_EQUAL, removed]);
+		} else {
+			if (removed) result.push([diffMatchPatch.DIFF_DELETE, removed]);
+			if (inserted) result.push([diffMatchPatch.DIFF_INSERT, inserted]);
+		}
+		removed = inserted = "";
+	});
+	return result;
+}
+
+function unicodePatchesToOps(path, oldValue, newValue, diffMatchPatch, json1, textUnicode) {
+	var ops = [], offset = 0;
+	unicodeDiffs(oldValue, newValue, diffMatchPatch).forEach(function([type, value]) {
+		if (type === diffMatchPatch.DIFF_DELETE) {
+			ops.push(json1.editOp(path, textUnicode.type, textUnicode.remove(offset, value)));
+		} else if (type === diffMatchPatch.DIFF_INSERT) {
+			ops.push(json1.editOp(path, textUnicode.type, textUnicode.insert(offset, value)));
+			offset += Array.from(value).length;
+		} else if (type === diffMatchPatch.DIFF_EQUAL) {
+			offset += Array.from(value).length;
+		} else {
+			throw Error(`Unsupported operation type: ${type}`);
+		}
+	});
+	return ops;
+}
+
 /**
  * Convert a number of string patches to OT operations.
  * @param  {JsonMLPath} path Base path for patches to apply to.
@@ -24,6 +82,9 @@ function replaceOp(path, isObject, input, output, json1) {
  * @return {Ops}             List of resulting operations.
  */
 function patchesToOps(path, oldValue, newValue, diffMatchPatch, json1, textUnicode) {
+	if (textUnicode) {
+		return unicodePatchesToOps(path, oldValue, newValue, diffMatchPatch, json1, textUnicode);
+	}
 	const ops = [];
 
 	var patches = diffMatchPatchInstance.patch_make(oldValue, newValue);
@@ -33,20 +94,10 @@ function patchesToOps(path, oldValue, newValue, diffMatchPatch, json1, textUnico
 		patch.diffs.forEach(function([type, value]) {
 			switch (type) {
 				case diffMatchPatch.DIFF_DELETE:
-					if (textUnicode) {
-						var unicodeOp = textUnicode.remove(offset, value);
-						ops.push(json1.editOp(path, textUnicode.type, unicodeOp));
-					} else {
-						ops.push({ sd: value, p: [...path, offset] });
-					}
+					ops.push({ sd: value, p: [...path, offset] });
 					break;
 				case diffMatchPatch.DIFF_INSERT:
-					if (textUnicode) {
-						var unicodeOp = textUnicode.insert(offset, value);
-						ops.push(json1.editOp(path, textUnicode.type, unicodeOp));
-					} else {
-						ops.push({ si: value, p: [...path, offset] });
-					}
+					ops.push({ si: value, p: [...path, offset] });
 					// falls through intentionally
 				case diffMatchPatch.DIFF_EQUAL:
 					offset += value.length;
